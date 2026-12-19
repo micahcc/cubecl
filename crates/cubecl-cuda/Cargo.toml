@@ -42,6 +42,7 @@ tracing = [
 
 
 [dependencies]
+tempfile = "3.20"
 # Runtime Deps
 log = { workspace = true }
 tracing = { workspace = true, features = ["attributes"], optional = true }

@@ -192,6 +192,17 @@ impl CudaContext {
         kernel: Box<dyn CubeKernel>,
         logger: Arc<ServerLogger>,
     ) -> Result<(), LaunchError> {
+        if let Some(image) = crate::aot::lookup(kernel_id, self.arch.version) {
+            self.load_ptx(
+                image.binary.into_iter().map(|b| b as c_char).collect(),
+                kernel_id.clone(),
+                image.entrypoint_name,
+                kernel_id.cube_dim.into(),
+                image.shared_mem_bytes,
+                image.io.map(Arc::from),
+            )?;
+            return Ok(());
+        }
         let mut recording = CompilationRecording::new(kernel_id);
         let key = match self.try_load_cached(kernel_id)? {
             Ok(()) => {
