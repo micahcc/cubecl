@@ -485,7 +485,7 @@ impl CudaContext {
         dump_ptx(&kernel_id, &ptx);
 
         let func_name = CString::new(entrypoint_name).unwrap();
-        // SAFETY: `ptx` is a valid null-terminated PTX binary from NVRTC. `func_name` is a
+        // SAFETY: `ptx` is a trusted CUBIN or null-terminated PTX. `func_name` is a
         // null-terminated `CString` matching the kernel entry point in the compiled module.
         let func = unsafe {
             let module = cudarc::driver::result::module::load_data(ptx.as_ptr() as *const _)
@@ -606,9 +606,12 @@ fn dump_ptx(kernel_id: &KernelId, ptx: &[c_char]) {
     // ...and is long enough to blow past NAME_MAX on its own.
     let name = &name[name.len().saturating_sub(180)..];
 
-    // SAFETY: the PTX handed to the driver is a null-terminated C string.
-    let text = unsafe { CStr::from_ptr(ptx.as_ptr()) };
-    let _ = std::fs::write(dir.join(format!("{name}.ptx")), text.to_bytes());
+    let bytes: &[u8] = bytemuck::cast_slice(ptx);
+    if bytes.starts_with(b"\x7fELF") {
+        let _ = std::fs::write(dir.join(format!("{name}.cubin")), bytes);
+    } else if let Ok(text) = CStr::from_bytes_until_nul(bytes) {
+        let _ = std::fs::write(dir.join(format!("{name}.ptx")), text.to_bytes());
+    }
 }
 
 /// A refused launch error : maps to a poisoned-device error if that call happened right after
