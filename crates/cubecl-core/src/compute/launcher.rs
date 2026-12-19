@@ -4,7 +4,7 @@ use crate::prelude::{BufferArg, TensorArg, TensorMapArg, TensorMapKind};
 use crate::{InfoBuilder, ScalarArgType};
 #[cfg(feature = "std")]
 use core::cell::RefCell;
-use cubecl_ir::{AddressType, ElemType, Scope, settings::KernelSettings};
+use cubecl_ir::{AddressType, ContextExt, ElemType, Scope, settings::KernelSettings};
 use cubecl_runtime::kernel::BufferIOAttr;
 use cubecl_runtime::server::{BufferBinding, CubeCount, KernelResource, TensorMapBinding};
 use cubecl_runtime::{client::Client, kernel::CubeKernel, server::KernelArguments};
@@ -12,8 +12,10 @@ use cubecl_runtime::{client::Client, kernel::CubeKernel, server::KernelArguments
 #[cfg(feature = "std")]
 std::thread_local! {
     static INFO: RefCell<InfoBuilder> = RefCell::new(InfoBuilder::default());
-    // Only used for resolving types
-    static SCOPE: RefCell<Scope> = RefCell::new(Scope::dummy());
+    // Index element sizes depend on the launch width. Reuse each type resolution
+    // scope without mutating its context for every registered argument.
+    static SCOPE32: Scope = registration_scope(AddressType::U32);
+    static SCOPE64: Scope = registration_scope(AddressType::U64);
 }
 
 /// Prepare a kernel for [launch](KernelLauncher::launch).
@@ -32,10 +34,19 @@ pub struct KernelLauncher {
     pub scope: Scope,
 }
 
+fn registration_scope(width: AddressType) -> Scope {
+    let scope = Scope::dummy();
+    scope.ctx_mut().set_address_type(width);
+    scope
+}
+
 impl KernelLauncher {
     #[cfg(feature = "std")]
     pub fn with_scope<T>(&mut self, fun: impl FnMut(&Scope) -> T) -> T {
-        SCOPE.with_borrow(fun)
+        match self.address_type {
+            AddressType::U32 => SCOPE32.with(fun),
+            AddressType::U64 => SCOPE64.with(fun),
+        }
     }
 
     #[cfg(not(feature = "std"))]
@@ -222,6 +233,8 @@ impl KernelLauncher {
 
 impl KernelLauncher {
     pub fn new(settings: KernelSettings) -> Self {
+        #[cfg(not(feature = "std"))]
+        let scope = registration_scope(settings.address_type);
         Self {
             address_type: settings.address_type,
             settings,
@@ -231,7 +244,7 @@ impl KernelLauncher {
             #[cfg(not(feature = "std"))]
             info: InfoBuilder::default(),
             #[cfg(not(feature = "std"))]
-            scope: Scope::dummy(),
+            scope,
         }
     }
 }
@@ -243,6 +256,15 @@ mod tests {
 
     fn settings() -> KernelSettings {
         KernelSettings::new(Dim3::new_single(), ExecutionMode::Checked, AddressType::U32)
+    }
+
+    #[test]
+    fn registration_scope_tracks_index_width() {
+        use crate::frontend::ConstantTyped;
+        for width in [AddressType::U64, AddressType::U32, AddressType::U64] {
+            let mut launcher = KernelLauncher::new(settings().address_type(width));
+            assert_eq!(launcher.with_scope(usize::__expand_size), width.size());
+        }
     }
 
     fn info_of(launcher: KernelLauncher) -> Vec<u64> {
