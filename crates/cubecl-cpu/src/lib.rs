@@ -1,3 +1,4 @@
+pub mod aot;
 extern crate alloc;
 
 #[cfg(test)]

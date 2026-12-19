@@ -2,6 +2,7 @@
 //! cache in front of it. The [`Compiler`] contract itself lives in
 //! `cubecl-runtime` and is re-exported here.
 
+pub use crate::image_registry::ImageRegistry;
 pub use cubecl_runtime::compiler::*;
 
 use crate::id::KernelId;

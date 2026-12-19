@@ -1,9 +1,7 @@
 //! Register native kernels produced outside the runtime.
 
-use cubecl_core::prelude::KernelId;
+use cubecl_server::compiler::ImageRegistry;
 use cubecl_server::kernel::{BufferIOAttr, CubeKernel};
-use std::collections::HashMap;
-use std::sync::{OnceLock, RwLock};
 
 /// A CUBIN with the launch metadata for one kernel specialization.
 #[derive(Clone, Debug)]
@@ -14,8 +12,7 @@ pub struct NativeImage {
     pub io: Option<Vec<BufferIOAttr>>,
 }
 
-type Registry = HashMap<(KernelId, u32), NativeImage>;
-static IMAGES: OnceLock<RwLock<Registry>> = OnceLock::new();
+pub(crate) static IMAGES: ImageRegistry<u32, NativeImage> = ImageRegistry::new();
 
 impl NativeImage {
     /// Register for the given CUDA compute capability before the first launch.
@@ -25,19 +22,6 @@ impl NativeImage {
     /// The caller must trust the machine code and ensure the target, entry point,
     /// argument ABI, buffer access modes and shared memory match this specialization.
     pub unsafe fn register(self, kernel: &dyn CubeKernel, target: u32) {
-        IMAGES
-            .get_or_init(Default::default)
-            .write()
-            .unwrap()
-            .insert((kernel.id(), target), self);
+        IMAGES.insert(kernel.id(), target, self);
     }
-}
-
-pub(crate) fn lookup(id: &KernelId, target: u32) -> Option<NativeImage> {
-    IMAGES
-        .get()?
-        .read()
-        .unwrap()
-        .get(&(id.clone(), target))
-        .cloned()
 }

@@ -192,7 +192,7 @@ impl CudaContext {
         kernel: Box<dyn CubeKernel>,
         logger: Arc<ServerLogger>,
     ) -> Result<(), LaunchError> {
-        if let Some(image) = crate::aot::lookup(kernel_id, self.arch.version) {
+        if let Some(image) = crate::aot::IMAGES.lookup(kernel_id, || self.arch.version) {
             self.load_ptx(
                 image.binary.into_iter().map(|b| b as c_char).collect(),
                 kernel_id.clone(),

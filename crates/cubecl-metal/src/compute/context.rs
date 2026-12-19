@@ -104,6 +104,26 @@ impl MetalContext {
         }
 
         let mut recording = CompilationRecording::new(kernel_id);
+        if let Some(image) = crate::aot::IMAGES.lookup(kernel_id, || self.device.name().to_string())
+        {
+            let data = dispatch2::DispatchData::from_bytes(&image.binary);
+            let library = self.device.newLibraryWithData_error(&data).map_err(|err| {
+                cubecl_server::compiler::CompilationError::Generic {
+                    reason: format!("Failed to load metallib: {:?}", err.localizedDescription()),
+                    backtrace: BackTrace::capture(),
+                }
+            })?;
+            let mut compiled = self.pipeline_from_library(
+                &library,
+                &image.entrypoint_name,
+                kernel_id.cube_dim.into(),
+            )?;
+            compiled.io = image.io.clone().map(Into::into);
+            self.compiled_kernels
+                .insert(kernel_id.clone(), compiled.clone());
+            recording.loaded();
+            return Ok(compiled);
+        }
         let cache_key = KernelCacheKey::new(kernel_id, self.build_id);
 
         if let Some(cache) = self.msl_cache.as_mut()
@@ -207,6 +227,14 @@ impl MetalContext {
                 backtrace: BackTrace::capture(),
             })?;
 
+        self.pipeline_from_library(&library, entrypoint_name, cube_dim)
+    }
+    fn pipeline_from_library(
+        &self,
+        library: &ProtocolObject<dyn MTLLibrary>,
+        entrypoint_name: &str,
+        cube_dim: CubeDim,
+    ) -> Result<CompiledKernel, cubecl_server::compiler::CompilationError> {
         let entrypoint_ns = NSString::from_str(entrypoint_name);
         let function = library.newFunctionWithName(&entrypoint_ns).ok_or_else(|| {
             cubecl_server::compiler::CompilationError::Generic {

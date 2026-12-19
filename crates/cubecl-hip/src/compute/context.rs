@@ -174,7 +174,7 @@ impl HipContext {
         logger: Arc<ServerLogger>,
     ) -> Result<(), LaunchError> {
         if let Some(arch) = &self.compilation_options.arch
-            && let Some(image) = crate::aot::lookup(kernel_id, arch.name().to_owned())
+            && let Some(image) = crate::aot::IMAGES.lookup(kernel_id, || arch.name().to_owned())
         {
             self.load_compiled_binary(
                 &to_signed(&image.binary),

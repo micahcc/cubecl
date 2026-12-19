@@ -39,7 +39,8 @@ struct JitKernel {
     requirements: KernelRequirements,
     /// Buffer access modes in binding order.
     io: Vec<BufferIOAttr>,
-    _lljit: LLVMLLJIT,
+    _lljit: Option<LLVMLLJIT>,
+    _object: Option<crate::cpu::jit::object_jit::ObjectJit>,
 }
 
 /// SAFETY: Compiled code is immutable and its JIT owns the context.
@@ -91,7 +92,34 @@ impl PlironEngine {
             func,
             requirements,
             io,
-            _lljit: lljit,
+            _lljit: Some(lljit),
+            _object: None,
+        })))
+    }
+
+    /// Link a native object without lowering IR.
+    ///
+    /// # Safety
+    /// The caller must trust the object and verify the CPU ABI, host features,
+    /// alignment, launch requirements and buffer access modes.
+    pub unsafe fn from_object(
+        bytes: &[u8],
+        entry: &str,
+        requirements: KernelRequirements,
+        io: Vec<BufferIOAttr>,
+    ) -> Result<Self, String> {
+        INIT_NATIVE.call_once(|| initialize_native().expect("failed to initialize native target"));
+        // SAFETY: the object is trusted and its owner lives with the function.
+        let (owner, address) =
+            unsafe { crate::cpu::jit::object_jit::ObjectJit::load(bytes, entry)? };
+        // SAFETY: the entrypoint has the CPU kernel ABI by the caller's contract.
+        let func = unsafe { std::mem::transmute::<u64, KernelFn>(address) };
+        Ok(Self(Arc::new(JitKernel {
+            func,
+            requirements,
+            io,
+            _lljit: None,
+            _object: Some(owner),
         })))
     }
 

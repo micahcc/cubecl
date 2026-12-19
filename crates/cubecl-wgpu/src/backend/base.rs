@@ -261,13 +261,24 @@ impl<C: WgpuCompiler> WgpuServer<C> {
         module: ShaderModule,
         bindings: &KernelArguments,
     ) -> Result<Arc<ComputePipeline>, CompilationError> {
+        self.create_pipeline_with_layout(entrypoint_name, repr, module, bindings, None)
+    }
+
+    pub(crate) fn create_pipeline_with_layout(
+        &self,
+        entrypoint_name: &str,
+        repr: Option<AutoRepresentationRef<'_>>,
+        module: ShaderModule,
+        bindings: &KernelArguments,
+        explicit: Option<Vec<Visibility>>,
+    ) -> Result<Arc<ComputePipeline>, CompilationError> {
         let bindings_info = match repr {
             Some(AutoRepresentationRef::Wgsl(repr)) => Some(wgsl::bindings(repr, bindings)),
             #[cfg(all(feature = "msl", target_os = "macos"))]
             Some(AutoRepresentationRef::Msl(repr)) => Some(metal::bindings(repr, bindings)),
             #[cfg(feature = "spirv")]
             Some(AutoRepresentationRef::SpirV(repr)) => Some(vulkan::bindings(repr, bindings)),
-            _ => None,
+            _ => explicit.map(|v| (v, 0)),
         };
 
         let create = || {

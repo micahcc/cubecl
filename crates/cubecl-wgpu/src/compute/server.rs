@@ -88,7 +88,7 @@ pub struct WgpuServer<C: WgpuCompiler> {
     streams_pool: Vec<StreamId>,
     /// The pipelines built so far, in front of the SPIR-V store when there is
     /// one.
-    pipelines: CompilationCache<KernelId, PipelineEntry>,
+    pipelines: CompilationCache<(KernelId, crate::aot::MetadataLayout), PipelineEntry>,
     scheduler: SchedulerMultiStream<ScheduledWgpuBackend>,
     #[cfg(feature = "spirv")]
     pub(crate) spirv_cache: Option<Store<(u64, KernelCacheKey), cubecl_spirv::SpirvCacheEntry>>,
@@ -239,15 +239,82 @@ impl<C: WgpuCompiler> WgpuServer<C> {
         let kernel_id = kernel.id();
         let mode = kernel_id.mode;
 
-        if let Some(pipeline) = self.pipelines.get(&kernel_id) {
+        use crate::aot::{MetadataLayout, Shader};
+        let layout = if bindings.info.data.is_empty() {
+            MetadataLayout::Absent
+        } else if bindings.info.dynamic_metadata_offset >= bindings.info.data.len() {
+            MetadataLayout::Static
+        } else {
+            MetadataLayout::Dynamic
+        };
+        let key = (kernel_id.clone(), layout);
+        if let Some(pipeline) = self.pipelines.get(&key) {
             return Ok(pipeline.clone());
         }
 
         let mut recording = CompilationRecording::new(&kernel_id);
+        if let Some(image) = crate::aot::IMAGES.lookup(&kernel_id, || {
+            (
+                self.backend,
+                self.utilities.properties.identity.fingerprint.clone(),
+                C::init(self.backend, &self.compilation_options).lang_tag(),
+                layout,
+            )
+        }) {
+            validate_cube_dim(&self.utilities.properties, &kernel_id)?;
+            validate_units(&self.utilities.properties, &kernel_id)?;
+            let (source, explicit, lang, compiler_info, repr) = match image.shader {
+                Shader::Wgsl(text, bindings) => (
+                    text,
+                    Some(bindings),
+                    "wgsl",
+                    CompilerInfo::WGSL,
+                    None::<crate::AutoRepresentation>,
+                ),
+                #[cfg(all(feature = "msl", target_os = "macos"))]
+                Shader::Msl(text, bindings) => {
+                    (text, Some(bindings), "msl", CompilerInfo::Metal, None)
+                }
+                #[cfg(feature = "spirv")]
+                Shader::SpirV(kernel) => {
+                    let params_transfer = if kernel.immediate_size.is_some() {
+                        crate::ParamsTransfer::Immediate
+                    } else {
+                        crate::ParamsTransfer::Uniform
+                    };
+                    (
+                        String::new(),
+                        None,
+                        "spirv",
+                        CompilerInfo::Vulkan { params_transfer },
+                        Some(crate::AutoRepresentation::SpirV(kernel)),
+                    )
+                }
+            };
+
+            let repr = repr.as_ref().map(|r| r.as_ref());
+            let module = self.create_module(
+                &image.entrypoint_name,
+                kernel_id.cube_dim.into(),
+                ModuleSource::resolve(repr, lang, &source)?,
+                mode,
+            )?;
+            let pipeline = self.create_pipeline_with_layout(
+                &image.entrypoint_name,
+                repr,
+                module,
+                bindings,
+                explicit,
+            )?;
+            let entry = (pipeline, compiler_info, image.io.map(Into::into));
+            self.pipelines.insert(key, entry.clone());
+            recording.loaded();
+            return Ok(entry);
+        }
         let cached = self.load_cached_pipeline(&kernel_id, bindings, mode)?;
 
         if let Some(Ok(pipeline)) = cached {
-            self.pipelines.insert(kernel_id, pipeline.clone());
+            self.pipelines.insert(key, pipeline.clone());
             recording.loaded();
             return Ok(pipeline);
         }
@@ -309,10 +376,8 @@ impl<C: WgpuCompiler> WgpuServer<C> {
             mode,
         )?;
         let pipeline = self.create_pipeline(&compiled.entrypoint_name, repr, module, bindings)?;
-        self.pipelines.insert(
-            kernel_id.clone(),
-            (pipeline.clone(), compiler_info, io.clone()),
-        );
+        self.pipelines
+            .insert(key, (pipeline.clone(), compiler_info, io.clone()));
 
         recording.source(&compiled.source);
 

@@ -162,6 +162,35 @@ impl CpuServer {
         if self.compilation_cache.contains_key(&kernel_id) {
             return Ok(());
         }
+        if let Some(image) = crate::aot::IMAGES.lookup(&kernel_id.0, || {
+            (crate::aot::NativeImage::host_target().to_owned(), alignment)
+        }) {
+            // SAFETY: registration requires an object matching this specialization.
+            let engine = unsafe {
+                cubecl_llvm::PlironEngine::from_object(
+                    &image.binary,
+                    &image.entrypoint_name,
+                    image.requirements.clone(),
+                    image.io.clone(),
+                )
+            }
+            .map_err(|reason| CompilationError::Generic {
+                reason,
+                backtrace: BackTrace::capture(),
+            })?;
+            let compiled = CompiledKernel {
+                entrypoint_name: image.entrypoint_name.clone(),
+                debug_name: None,
+                source: String::new(),
+                repr: Some(cubecl_llvm::PlironArtifact::Jit(engine)),
+                cube_dim: kernel_id.0.cube_dim.into(),
+                io: Some(image.io.clone()),
+                debug_info: None,
+            };
+            self.compilation_cache
+                .insert(kernel_id, CpuKernel::new(compiled));
+            return Ok(());
+        }
         let definition = cubecl_core::define_kernel(kernel)?;
         let options = PlironOptions {
             cpu_buffer_alignment: Some(alignment),

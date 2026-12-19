@@ -1,6 +1,7 @@
 #[macro_use]
 extern crate derive_new;
 
+pub mod aot;
 extern crate alloc;
 
 mod backend;
